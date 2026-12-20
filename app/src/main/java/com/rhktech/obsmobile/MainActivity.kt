@@ -44,7 +44,6 @@ enum class SourceType(val label: String) {
     SCREEN_CAPTURE("Screen Capture"),
     IMAGE("Picture / Image"),
     VIDEO("Video / Media"),
-    CAMERA("Facecam"),
     TEXT("Text Overlay"),
     AUDIO("Audio Input")
 }
@@ -82,6 +81,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OBSMobileApp() {
     val context = LocalContext.current
@@ -91,152 +91,155 @@ fun OBSMobileApp() {
             listOf(
                 SceneItem(
                     name = "Scene 1 - Gameplay",
-                    sources = listOf(
-                        SourceItem("Display Capture", SourceType.SCREEN_CAPTURE),
-                        SourceItem("Mic / Aux", SourceType.AUDIO)
-                    )
+                    sources = listOf(SourceItem("Mic / Aux", SourceType.AUDIO))
                 ),
                 SceneItem(
                     name = "Scene 2 - Media",
-                    sources = listOf()
+                    sources = emptyList()
                 )
             )
         )
     }
 
     var selectedSceneIndex by remember { mutableIntStateOf(0) }
+    var activeTab by remember { mutableIntStateOf(0) }
+
     var isStreaming by remember { mutableStateOf(StreamService.isStreaming) }
     var isRecording by remember { mutableStateOf(ScreenRecordService.isRecording) }
-    var micVolume by remember { mutableFloatStateOf(0.85f) }
-    var deviceVolume by remember { mutableFloatStateOf(0.75f) }
 
+    // Saved Screen Capture permission token (granted immediately when selecting Screen Capture source)
+    var savedProjResultCode by remember { mutableStateOf<Int?>(null) }
+    var savedProjData by remember { mutableStateOf<Intent?>(null) }
+    var pendingAction by remember { mutableStateOf("") } // "ADD_SOURCE", "STREAM", "RECORD"
+
+    // Settings state
+    var showSettings by remember { mutableStateOf(false) }
+    var showStreamDialog by remember { mutableStateOf(false) }
     var showAddSceneDialog by remember { mutableStateOf(false) }
     var showAddSourcePicker by remember { mutableStateOf(false) }
     var showAddTextDialog by remember { mutableStateOf(false) }
-    var showStreamDialog by remember { mutableStateOf(false) }
 
     var rtmpServerUrl by remember { mutableStateOf("rtmp://a.rtmp.youtube.com/live2") }
     var streamKey by remember { mutableStateOf("") }
-    var pendingMode by remember { mutableStateOf("") } // "RECORD" or "STREAM"
+    var videoBitrateKbps by remember { mutableStateOf("2500") }
+    var fps by remember { mutableIntStateOf(60) }
+    var outputFormat by remember { mutableStateOf("MP4") }
+    var sampleRate by remember { mutableStateOf("48000 Hz") }
+    var keyframeSec by remember { mutableStateOf("2s") }
+    var micVolume by remember { mutableFloatStateOf(0.85f) }
+    var deviceVolume by remember { mutableFloatStateOf(0.75f) }
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Scenes/Sources, 1 = Audio Mixer
-
-    fun addSourceToCurrentScene(item: SourceItem) {
+    fun addSource(item: SourceItem) {
         val updated = scenes.toMutableList()
         val sc = updated.getOrNull(selectedSceneIndex) ?: return
         updated[selectedSceneIndex] = sc.copy(sources = sc.sources + item)
         scenes = updated
     }
 
-    // Image Picker Launcher
+    fun hasVisibleScreenSource(): Boolean {
+        return scenes.getOrNull(selectedSceneIndex)?.sources
+            ?.any { it.visible && it.type == SourceType.SCREEN_CAPTURE } == true
+    }
+
+    fun startMediaLive(url: String) {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, StreamService::class.java).apply {
+                action = StreamService.ACTION_START
+                putExtra(StreamService.EXTRA_URL, url)
+                putExtra(StreamService.EXTRA_USE_SCREEN, false)
+                putExtra(StreamService.EXTRA_BITRATE, (videoBitrateKbps.toIntOrNull() ?: 2500) * 1000)
+                putExtra(StreamService.EXTRA_FPS, fps)
+            }
+        )
+        isStreaming = true
+        Toast.makeText(context, "Live started (Media / Canvas mode — no screen capture)", Toast.LENGTH_SHORT).show()
+    }
+
+    fun startScreenLive(url: String, code: Int, data: Intent) {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, StreamService::class.java).apply {
+                action = StreamService.ACTION_START
+                putExtra(StreamService.EXTRA_URL, url)
+                putExtra(StreamService.EXTRA_USE_SCREEN, true)
+                putExtra(StreamService.EXTRA_CODE, code)
+                putExtra(StreamService.EXTRA_DATA, data)
+                putExtra(StreamService.EXTRA_BITRATE, (videoBitrateKbps.toIntOrNull() ?: 2500) * 1000)
+                putExtra(StreamService.EXTRA_FPS, fps)
+            }
+        )
+        isStreaming = true
+        Toast.makeText(context, "Screen Live started (RTMP)", Toast.LENGTH_SHORT).show()
+    }
+
+    fun startLocalRecording(code: Int, data: Intent) {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, ScreenRecordService::class.java).apply {
+                action = ScreenRecordService.ACTION_START
+                putExtra(ScreenRecordService.EXTRA_CODE, code)
+                putExtra(ScreenRecordService.EXTRA_DATA, data)
+                putExtra(ScreenRecordService.EXTRA_BITRATE, (videoBitrateKbps.toIntOrNull() ?: 6000) * 1000)
+                putExtra(ScreenRecordService.EXTRA_FPS, fps)
+            }
+        )
+        isRecording = true
+        Toast.makeText(context, "Recording started → Movies/OBSMobile", Toast.LENGTH_SHORT).show()
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            addSourceToCurrentScene(
-                SourceItem(
-                    name = "Picture ${System.currentTimeMillis() % 1000}",
-                    type = SourceType.IMAGE,
-                    mediaUri = uri
-                )
-            )
-        }
+        if (uri != null) addSource(SourceItem("Picture ${System.currentTimeMillis() % 1000}", SourceType.IMAGE, mediaUri = uri))
     }
 
-    // Video Picker Launcher
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            addSourceToCurrentScene(
-                SourceItem(
-                    name = "Video ${System.currentTimeMillis() % 1000}",
-                    type = SourceType.VIDEO,
-                    mediaUri = uri
-                )
-            )
-        }
+        if (uri != null) addSource(SourceItem("Video ${System.currentTimeMillis() % 1000}", SourceType.VIDEO, mediaUri = uri))
     }
 
-    // Screen Capture Permission Launcher (routes cleanly to STREAM ONLY or RECORD ONLY)
     val projectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            if (pendingMode == "STREAM") {
-                val fullUrl = rtmpServerUrl.trimEnd('/') + "/" + streamKey.trim()
-                val streamIntent = Intent(context, StreamService::class.java).apply {
-                    action = StreamService.ACTION_START
-                    putExtra(StreamService.EXTRA_RESULT_CODE, result.resultCode)
-                    putExtra(StreamService.EXTRA_DATA, result.data)
-                    putExtra(StreamService.EXTRA_RTMP_URL, fullUrl)
+            savedProjResultCode = result.resultCode
+            savedProjData = result.data
+
+            when (pendingAction) {
+                "ADD_SOURCE" -> {
+                    addSource(SourceItem("Display Capture", SourceType.SCREEN_CAPTURE))
+                    Toast.makeText(context, "Screen Capture added & ready!", Toast.LENGTH_SHORT).show()
                 }
-                ContextCompat.startForegroundService(context, streamIntent)
-                isStreaming = true
-                Toast.makeText(context, "Live Stream started (no file saved)", Toast.LENGTH_SHORT).show()
-            } else if (pendingMode == "RECORD") {
-                val recIntent = Intent(context, ScreenRecordService::class.java).apply {
-                    action = ScreenRecordService.ACTION_START
-                    putExtra(ScreenRecordService.EXTRA_RESULT_CODE, result.resultCode)
-                    putExtra(ScreenRecordService.EXTRA_DATA, result.data)
+                "STREAM" -> {
+                    val fullUrl = rtmpServerUrl.trimEnd('/') + "/" + streamKey.trim()
+                    startScreenLive(fullUrl, result.resultCode, result.data!!)
                 }
-                ContextCompat.startForegroundService(context, recIntent)
-                isRecording = true
-                Toast.makeText(context, "Recording started → Movies/OBSMobile", Toast.LENGTH_SHORT).show()
+                "RECORD" -> {
+                    startLocalRecording(result.resultCode, result.data!!)
+                }
             }
         } else {
-            Toast.makeText(context, "Screen capture permission denied", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Screen capture permission not granted", Toast.LENGTH_SHORT).show()
         }
-        pendingMode = ""
+        pendingAction = ""
     }
 
-    // Audio & Notification Permissions Launcher
-    val permissionLauncher = rememberLauncherForActivityResult(
+    val permLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { perms ->
-        val audioOk = perms[Manifest.permission.RECORD_AUDIO] == true
-        if (audioOk) {
-            val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            projectionLauncher.launch(mpm.createScreenCaptureIntent())
-        } else {
-            pendingMode = ""
-            Toast.makeText(context, "Microphone permission is required", Toast.LENGTH_SHORT).show()
-        }
+    ) {
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
 
-    fun requestCaptureFor(mode: String) {
-        pendingMode = mode
+    fun requestScreenPermission(actionAfter: String) {
+        pendingAction = actionAfter
         val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        permissionLauncher.launch(perms.toTypedArray())
-    }
-
-    fun toggleScreenRecording() {
-        if (isRecording) {
-            val stopIntent = Intent(context, ScreenRecordService::class.java).apply {
-                action = ScreenRecordService.ACTION_STOP
-            }
-            context.startService(stopIntent)
-            isRecording = false
-            Toast.makeText(context, "Saved MP4 to Movies/OBSMobile", Toast.LENGTH_SHORT).show()
-        } else {
-            requestCaptureFor("RECORD")
-        }
-    }
-
-    fun toggleLiveStream() {
-        if (isStreaming) {
-            val stopIntent = Intent(context, StreamService::class.java).apply {
-                action = StreamService.ACTION_STOP
-            }
-            context.startService(stopIntent)
-            isStreaming = false
-            Toast.makeText(context, "Live Stream stopped", Toast.LENGTH_SHORT).show()
-        } else {
-            showStreamDialog = true
-        }
+        permLauncher.launch(perms.toTypedArray())
     }
 
     val currentSources = scenes.getOrNull(selectedSceneIndex)?.sources.orEmpty()
@@ -250,66 +253,51 @@ fun OBSMobileApp() {
             .background(ObsBgDark)
             .padding(8.dp)
     ) {
-        // Top Header with Subscribe Button for @rhk_tech
+        // Header with Settings + Subscribe @rhk_tech
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ObsPanelBg, RoundedCornerShape(8.dp))
                 .border(1.dp, ObsBorder, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "OBS Mobile Studio",
-                    color = ObsTextPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+            Column(modifier = Modifier.weight(1f)) {
+                Text("OBS Mobile Studio", color = ObsTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
                     text = when {
-                        isStreaming && isRecording -> "LIVE (RTMP) & REC (MP4)"
-                        isStreaming -> "LIVE | Streaming only (No file)"
-                        isRecording -> "REC | Saving to Movies/OBSMobile"
-                        else -> "Ready | 1080p60"
+                        isStreaming && isRecording -> "LIVE & REC | 1080p$fps"
+                        isStreaming -> StreamService.statusText
+                        isRecording -> "REC | Movies/OBSMobile"
+                        else -> "Ready | 1080p$fps"
                     },
                     color = if (isStreaming || isRecording) Color(0xFFFF6B6B) else ObsTextMuted,
                     fontSize = 11.sp
                 )
             }
-
-            Button(
-                onClick = {
-                    val intent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://youtube.com/@rhk_tech")
-                    )
-                    context.startActivity(intent)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = ObsYouTubeRed),
-                shape = RoundedCornerShape(6.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Subscribe",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "Subscribe @rhk_tech",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(onClick = { showSettings = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = ObsTextPrimary)
+                }
+                Button(
+                    onClick = {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://youtube.com/@rhk_tech")))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ObsYouTubeRed),
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Subscribe @rhk_tech", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Live 16:9 Program Preview Canvas
+        // 16:9 Program Preview Canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -317,8 +305,8 @@ fun OBSMobileApp() {
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF0D0E10))
                 .border(
-                    width = if (isRecording || isStreaming) 2.dp else 1.dp,
-                    color = if (isRecording || isStreaming) ObsAccentRed else ObsBorder,
+                    width = if (isStreaming || isRecording) 2.dp else 1.dp,
+                    color = if (isStreaming || isRecording) ObsAccentRed else ObsBorder,
                     shape = RoundedCornerShape(8.dp)
                 ),
             contentAlignment = Alignment.Center
@@ -329,9 +317,9 @@ fun OBSMobileApp() {
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
+                                val mc = MediaController(ctx)
+                                mc.setAnchorView(this)
+                                setMediaController(mc)
                                 setVideoURI(activeVideoSource.mediaUri)
                                 setOnPreparedListener { mp ->
                                     mp.isLooping = true
@@ -361,12 +349,12 @@ fun OBSMobileApp() {
                         Icon(
                             imageVector = Icons.Default.Videocam,
                             contentDescription = null,
-                            tint = if (isRecording || isStreaming) ObsAccentRed else ObsTextMuted,
+                            tint = if (hasVisibleScreenSource()) Color(0xFF4CAF50) else ObsTextMuted,
                             modifier = Modifier.size(36.dp)
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = scenes.getOrNull(selectedSceneIndex)?.name ?: "No Scene",
+                            text = if (hasVisibleScreenSource()) "Display Capture Ready" else (scenes.getOrNull(selectedSceneIndex)?.name ?: "No Scene"),
                             color = ObsTextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
@@ -388,23 +376,15 @@ fun OBSMobileApp() {
                         .background(Color(0xAA000000), RoundedCornerShape(4.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text(
-                        text = activeTextSource.textContent,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(activeTextSource.textContent, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Quick Add Media Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        // Quick Add Bar
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             QuickSourceButton("Picture", Icons.Default.Image, Modifier.weight(1f)) {
                 imagePickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
@@ -416,31 +396,21 @@ fun OBSMobileApp() {
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Dock Switcher Tabs
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        // Tabs
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TabChip("Scenes & Sources", activeTab == 0, Modifier.weight(1f)) { activeTab = 0 }
             TabChip("Audio Mixer", activeTab == 1, Modifier.weight(1f)) { activeTab = 1 }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Middle Panel
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
+        // Middle Panels
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             if (activeTab == 0) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Scenes Dock
+                Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Scenes
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -455,14 +425,11 @@ fun OBSMobileApp() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Scenes", color = ObsTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            IconButton(
-                                onClick = { showAddSceneDialog = true },
-                                modifier = Modifier.size(24.dp)
-                            ) {
+                            IconButton(onClick = { showAddSceneDialog = true }, modifier = Modifier.size(24.dp)) {
                                 Icon(Icons.Default.Add, contentDescription = "Add Scene", tint = ObsTextPrimary)
                             }
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(Modifier.height(6.dp))
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -479,17 +446,13 @@ fun OBSMobileApp() {
                                         .clickable { selectedSceneIndex = index }
                                         .padding(horizontal = 8.dp, vertical = 8.dp)
                                 ) {
-                                    Text(
-                                        text = scene.name,
-                                        color = if (selected) Color.White else ObsTextMuted,
-                                        fontSize = 12.sp
-                                    )
+                                    Text(scene.name, color = if (selected) Color.White else ObsTextMuted, fontSize = 12.sp)
                                 }
                             }
                         }
                     }
 
-                    // Sources Dock
+                    // Sources
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -504,14 +467,11 @@ fun OBSMobileApp() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Sources", color = ObsTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            IconButton(
-                                onClick = { showAddSourcePicker = true },
-                                modifier = Modifier.size(24.dp)
-                            ) {
+                            IconButton(onClick = { showAddSourcePicker = true }, modifier = Modifier.size(24.dp)) {
                                 Icon(Icons.Default.Add, contentDescription = "Add Source", tint = ObsTextPrimary)
                             }
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(Modifier.height(6.dp))
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -520,50 +480,40 @@ fun OBSMobileApp() {
                         ) {
                             itemsIndexed(currentSources) { sIdx, source ->
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = source.name,
-                                            color = if (source.visible) ObsTextPrimary else ObsTextMuted,
-                                            fontSize = 12.sp
-                                        )
-                                        Text(text = source.type.label, color = ObsTextMuted, fontSize = 10.sp)
+                                        Text(source.name, color = if (source.visible) ObsTextPrimary else ObsTextMuted, fontSize = 12.sp)
+                                        Text(source.type.label, color = ObsTextMuted, fontSize = 10.sp)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Icon(
                                             imageVector = if (source.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                            contentDescription = "Toggle Visibility",
+                                            contentDescription = "Toggle",
                                             tint = if (source.visible) ObsTextPrimary else ObsTextMuted,
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable {
-                                                    val updated = scenes.toMutableList()
-                                                    val sc = updated[selectedSceneIndex]
-                                                    val newSources = sc.sources.toMutableList()
-                                                    newSources[sIdx] = source.copy(visible = !source.visible)
-                                                    updated[selectedSceneIndex] = sc.copy(sources = newSources)
-                                                    scenes = updated
-                                                }
+                                            modifier = Modifier.size(18.dp).clickable {
+                                                val updated = scenes.toMutableList()
+                                                val sc = updated[selectedSceneIndex]
+                                                val newSources = sc.sources.toMutableList()
+                                                newSources[sIdx] = source.copy(visible = !source.visible)
+                                                updated[selectedSceneIndex] = sc.copy(sources = newSources)
+                                                scenes = updated
+                                            }
                                         )
                                         Icon(
                                             imageVector = Icons.Default.Delete,
-                                            contentDescription = "Delete Source",
+                                            contentDescription = "Delete",
                                             tint = Color(0xFFFF6B6B),
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable {
-                                                    val updated = scenes.toMutableList()
-                                                    val sc = updated[selectedSceneIndex]
-                                                    val newSources = sc.sources.toMutableList()
-                                                    newSources.removeAt(sIdx)
-                                                    updated[selectedSceneIndex] = sc.copy(sources = newSources)
-                                                    scenes = updated
-                                                }
+                                            modifier = Modifier.size(18.dp).clickable {
+                                                val updated = scenes.toMutableList()
+                                                val sc = updated[selectedSceneIndex]
+                                                val newSources = sc.sources.toMutableList()
+                                                newSources.removeAt(sIdx)
+                                                updated[selectedSceneIndex] = sc.copy(sources = newSources)
+                                                scenes = updated
+                                            }
                                         )
                                     }
                                 }
@@ -572,7 +522,6 @@ fun OBSMobileApp() {
                     }
                 }
             } else {
-                // Audio Mixer Dock
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -588,9 +537,9 @@ fun OBSMobileApp() {
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Controls Dock: COMPLETELY SEPARATE Start Stream (RTMP only) vs Start Rec (MP4 save only)
+        // Bottom Controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -600,71 +549,80 @@ fun OBSMobileApp() {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = { toggleLiveStream() },
+                onClick = {
+                    if (isStreaming) {
+                        context.startService(Intent(context, StreamService::class.java).apply { action = StreamService.ACTION_STOP })
+                        isStreaming = false
+                    } else {
+                        showStreamDialog = true
+                    }
+                },
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isStreaming) ObsAccentRed else Color(0xFF35373C)
-                ),
+                colors = ButtonDefaults.buttonColors(containerColor = if (isStreaming) ObsAccentRed else Color(0xFF35373C)),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text(
-                    text = if (isStreaming) "Stop Stream" else "Start Stream",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Text(if (isStreaming) "Stop Stream" else "Start Stream", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
+
             Button(
-                onClick = { toggleScreenRecording() },
+                onClick = {
+                    if (isRecording) {
+                        context.startService(Intent(context, ScreenRecordService::class.java).apply { action = ScreenRecordService.ACTION_STOP })
+                        isRecording = false
+                        Toast.makeText(context, "Saved to Movies/OBSMobile", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val code = savedProjResultCode
+                        val data = savedProjData
+                        if (code != null && data != null) {
+                            startLocalRecording(code, data)
+                        } else {
+                            requestScreenPermission("RECORD")
+                        }
+                    }
+                },
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isRecording) ObsAccentRed else Color(0xFF35373C)
-                ),
+                colors = ButtonDefaults.buttonColors(containerColor = if (isRecording) ObsAccentRed else Color(0xFF35373C)),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text(
-                    text = if (isRecording) "Stop Rec" else "Start Rec",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Text(if (isRecording) "Stop Rec" else "Start Rec", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 
-    // RTMP Live Stream Setup Dialog (Stream ONLY — does NOT save MP4)
+    // Go Live Dialog (Auto-uses Media/Canvas Live when no Screen Capture source is active!)
     if (showStreamDialog) {
+        val screenSelected = hasVisibleScreenSource()
         AlertDialog(
             onDismissRequest = { showStreamDialog = false },
-            title = { Text("Start Live Stream (RTMP)") },
+            title = { Text(if (screenSelected) "Go Live (Screen Capture)" else "Go Live (Media / Canvas)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Only streams live over the internet. No video file will be saved.",
+                        text = if (screenSelected)
+                            "Active scene has Display Capture — will stream your screen via RTMP."
+                        else
+                            "No Display Capture in this scene — will stream your Video / Picture / Text directly without asking for Screen Capture permission.",
                         fontSize = 12.sp,
                         color = ObsTextMuted
                     )
-                    OutlinedTextField(
-                        value = rtmpServerUrl,
-                        onValueChange = { rtmpServerUrl = it },
-                        label = { Text("RTMP Server URL") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = streamKey,
-                        onValueChange = { streamKey = it },
-                        label = { Text("Stream Key") },
-                        singleLine = true
-                    )
+                    OutlinedTextField(value = rtmpServerUrl, onValueChange = { rtmpServerUrl = it }, label = { Text("RTMP Server URL") }, singleLine = true)
+                    OutlinedTextField(value = streamKey, onValueChange = { streamKey = it }, label = { Text("Stream Key") }, singleLine = true)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (rtmpServerUrl.isNotBlank() && streamKey.isNotBlank()) {
-                        showStreamDialog = false
-                        requestCaptureFor("STREAM")
+                    val fullUrl = if (streamKey.isBlank()) rtmpServerUrl.trim() else rtmpServerUrl.trimEnd('/') + "/" + streamKey.trim()
+                    showStreamDialog = false
+                    if (screenSelected) {
+                        val code = savedProjResultCode
+                        val data = savedProjData
+                        if (code != null && data != null) {
+                            startScreenLive(fullUrl, code, data)
+                        } else {
+                            requestScreenPermission("STREAM")
+                        }
                     } else {
-                        Toast.makeText(context, "Enter RTMP URL and Stream Key", Toast.LENGTH_SHORT).show()
+                        startMediaLive(fullUrl)
                     }
                 }) { Text("Go Live") }
             },
@@ -690,22 +648,20 @@ fun OBSMobileApp() {
                     showAddSceneDialog = false
                 }) { Text("Add") }
             },
-            dismissButton = {
-                TextButton(onClick = { showAddSceneDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showAddSceneDialog = false }) { Text("Cancel") } }
         )
     }
 
-    // Add Source Type Picker Dialog
+    // Add Source Picker — selecting Screen Capture requests permission RIGHT THEN
     if (showAddSourcePicker) {
         AlertDialog(
             onDismissRequest = { showAddSourcePicker = false },
             title = { Text("Add Source") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SourcePickerOption("Screen Capture") {
+                    SourcePickerOption("Screen Capture (Ask permission now)") {
                         showAddSourcePicker = false
-                        addSourceToCurrentScene(SourceItem("Display Capture", SourceType.SCREEN_CAPTURE))
+                        requestScreenPermission("ADD_SOURCE")
                     }
                     SourcePickerOption("Picture / Image (From Gallery)") {
                         showAddSourcePicker = false
@@ -721,18 +677,16 @@ fun OBSMobileApp() {
                     }
                     SourcePickerOption("Audio Input (Mic)") {
                         showAddSourcePicker = false
-                        addSourceToCurrentScene(SourceItem("Mic / Aux", SourceType.AUDIO))
+                        addSource(SourceItem("Mic / Aux", SourceType.AUDIO))
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showAddSourcePicker = false }) { Text("Close") }
-            }
+            dismissButton = { TextButton(onClick = { showAddSourcePicker = false }) { Text("Close") } }
         )
     }
 
-    // Add Text Overlay Dialog
+    // Text Overlay Dialog
     if (showAddTextDialog) {
         var text by remember { mutableStateOf("LIVE NOW @rhk_tech") }
         AlertDialog(
@@ -741,16 +695,36 @@ fun OBSMobileApp() {
             text = { OutlinedTextField(value = text, onValueChange = { text = it }, label = { Text("Overlay Text") }) },
             confirmButton = {
                 TextButton(onClick = {
-                    if (text.isNotBlank()) {
-                        addSourceToCurrentScene(SourceItem("Text: ${text.take(12)}", SourceType.TEXT, textContent = text))
-                    }
+                    if (text.isNotBlank()) addSource(SourceItem("Text: ${text.take(12)}", SourceType.TEXT, textContent = text))
                     showAddTextDialog = false
                 }) { Text("Add") }
             },
-            dismissButton = {
-                TextButton(onClick = { showAddTextDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showAddTextDialog = false }) { Text("Cancel") } }
         )
+    }
+
+    // OBS Studio Settings Sheet
+    if (showSettings) {
+        ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = ObsPanelBg) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("OBS Studio Settings", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                OutlinedTextField(value = rtmpServerUrl, onValueChange = { rtmpServerUrl = it }, label = { Text("Stream Server URL") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = videoBitrateKbps, onValueChange = { videoBitrateKbps = it }, label = { Text("Video Bitrate (kbps)") }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(30, 60).forEach { f ->
+                        FilterChip(selected = fps == f, onClick = { fps = f }, label = { Text("$f FPS") })
+                    }
+                    listOf("MP4", "MKV").forEach { fmt ->
+                        FilterChip(selected = outputFormat == fmt, onClick = { outputFormat = fmt }, label = { Text(fmt) })
+                    }
+                }
+                Text("Audio: $sampleRate  |  Keyframe: $keyframeSec  |  Path: Movies/OBSMobile", color = ObsTextMuted, fontSize = 12.sp)
+                Button(onClick = { showSettings = false }, modifier = Modifier.fillMaxWidth()) { Text("Save & Close") }
+            }
+        }
     }
 }
 
@@ -769,7 +743,7 @@ private fun QuickSourceButton(
         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
     ) {
         Icon(icon, contentDescription = label, tint = ObsTextPrimary, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(Modifier.width(4.dp))
         Text(label, color = ObsTextPrimary, fontSize = 11.sp)
     }
 }
@@ -800,29 +774,17 @@ private fun TabChip(label: String, selected: Boolean, modifier: Modifier = Modif
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else ObsTextMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
-        )
+        Text(label, color = if (selected) Color.White else ObsTextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 private fun MixerChannel(title: String, volume: Float, onVolumeChange: (Float) -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(title, color = ObsTextPrimary, fontSize = 12.sp)
             Text("${(volume * 100).toInt()}%", color = ObsTextMuted, fontSize = 12.sp)
         }
-        Slider(
-            value = volume,
-            onValueChange = onVolumeChange,
-            valueRange = 0f..1f
-        )
+        Slider(value = volume, onValueChange = onVolumeChange, valueRange = 0f..1f)
     }
 }

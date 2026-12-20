@@ -11,8 +11,8 @@ android {
         applicationId = "com.rhktech.obsmobile"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0.0"
+        versionCode = 5
+        versionName = "5.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -63,9 +63,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Image loading for picked gallery pictures
     implementation("io.coil-kt:coil-compose:2.6.0")
-
-    // RTMP/RTMPS/SRT live streaming library (RootEncoder)
     implementation("com.github.pedroSG94.RootEncoder:library:2.4.5")
 }

@@ -24,14 +24,12 @@
             </intent-filter>
         </activity>
 
-        <!-- Dedicated Local Recording Service (MP4 only) -->
         <service
             android:name=".ScreenRecordService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- Dedicated Live Streaming Service (RTMP only - no file saved) -->
         <service
             android:name=".StreamService"
             android:enabled="true"

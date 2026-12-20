@@ -37,16 +37,18 @@ class ScreenRecordService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultCode = intent.getIntExtra(EXTRA_CODE, Activity.RESULT_CANCELED)
                 val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(EXTRA_DATA)
                 }
+                val bitrate = intent.getIntExtra(EXTRA_BITRATE, 6_000_000)
+                val fps = intent.getIntExtra(EXTRA_FPS, 30)
                 if (resultCode == Activity.RESULT_OK && data != null) {
                     startForeground(NOTIFICATION_ID, createNotification())
-                    startRecording(resultCode, data)
+                    startRecording(resultCode, data, bitrate, fps)
                 }
             }
             ACTION_STOP -> {
@@ -58,7 +60,7 @@ class ScreenRecordService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startRecording(resultCode: Int, data: Intent) {
+    private fun startRecording(resultCode: Int, data: Intent, bitrate: Int, fps: Int) {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = manager.getMediaProjection(resultCode, data)
 
@@ -86,8 +88,8 @@ class ScreenRecordService : Service() {
             setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             setVideoEncoder(MediaRecorder.VideoEncoder.H264)
             setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            setVideoEncodingBitRate(6_000_000)
-            setVideoFrameRate(30)
+            setVideoEncodingBitRate(bitrate)
+            setVideoFrameRate(fps)
             setVideoSize(width, height)
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -128,10 +130,7 @@ class ScreenRecordService : Service() {
     }
 
     private fun stopRecording() {
-        try {
-            mediaRecorder?.stop()
-        } catch (_: Exception) {
-        }
+        runCatching { mediaRecorder?.stop() }
         mediaRecorder?.release()
         mediaRecorder = null
         virtualDisplay?.release()
@@ -144,13 +143,9 @@ class ScreenRecordService : Service() {
     private fun createNotification(): Notification {
         val channelId = "obs_screen_record"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = NotificationChannel(
-            channelId,
-            "OBS Screen Recording",
-            NotificationManager.IMPORTANCE_LOW
+        nm.createNotificationChannel(
+            NotificationChannel(channelId, "OBS Recording", NotificationManager.IMPORTANCE_LOW)
         )
-        nm.createNotificationChannel(channel)
-
         return NotificationCompat.Builder(this, channelId)
             .setContentTitle("OBS Mobile Studio")
             .setContentText("Recording screen to Movies/OBSMobile...")
@@ -167,8 +162,10 @@ class ScreenRecordService : Service() {
     companion object {
         const val ACTION_START = "com.rhktech.obsmobile.ACTION_START_RECORD"
         const val ACTION_STOP = "com.rhktech.obsmobile.ACTION_STOP_RECORD"
-        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_CODE = "result_code"
         const val EXTRA_DATA = "result_data"
+        const val EXTRA_BITRATE = "bitrate"
+        const val EXTRA_FPS = "fps"
         private const val NOTIFICATION_ID = 1001
 
         @Volatile
